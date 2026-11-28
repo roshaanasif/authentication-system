@@ -3,10 +3,13 @@ const usermodel=require('../models/users')
 const crypto=require("crypto")
 const jwt=require("jsonwebtoken")
 const config=require('../config/config')
-const sessionModel = require('../models/session.model')
-const otpModel = require('../models/otp.model')
+//without redis
+// const sessionModel = require('../models/session.model')
+// const otpModel = require('../models/otp.model')
+
 const sendEmail = require('../services/email.service')
 const {generateOtp,generateEmailHtml} = require('../utils/utils')
+const {redis}=require("../config/redis/redis")
 
 
 
@@ -38,8 +41,11 @@ exports.login = async(req,res) => {
         })
     }
 
+    const sessionId = crypto.randomUUID();
+
 const refreshToken=jwt.sign({
-       userid : user._id
+       userid : user._id,
+       sId:sessionId
     },
     config.JWT_SECRET,
     {
@@ -50,19 +56,43 @@ const refreshToken=jwt.sign({
 
 const refreshTokenHash=crypto.createHash("sha256").update(refreshToken).digest("hex")
 
-const session=await sessionModel.create({
+// without redis
+// const session=await sessionModel.create({
+//     user: user._id,
+//     refreshTokenHash,
+//     IP:req.ip,
+//     userAgent:req.headers["user-agent"]
+// }
+// )
+
+// with redis
+await redis.set(`session:${user._id}:${sessionId}`,  
+    JSON.stringify({
     user: user._id,
     refreshTokenHash,
-    IP:req.ip,
-    userAgent:req.headers["user-agent"]
-}
+    IP: req.ip,
+    userAgent: req.headers["user-agent"],
+  }),
+  {
+    EX: 7 * 24 * 60 * 60,
+  }
 )
+
+await redis.sAdd(
+  `user_sessions:${user._id}`,
+  sessionId
+);
+
+await redis.expire(
+  `user_sessions:${user._id}`,
+  7 * 24 * 60 * 60
+);
 
 
 const accessToken=jwt.sign(
     {
         userid : user._id,
-        sessionId:session._id
+        sId:sessionId
     },
     config.JWT_SECRET,
     {
@@ -123,57 +153,21 @@ const emailHtml=generateEmailHtml(otp);
 
 const otpHash=crypto.createHash('sha256').update(otp).digest("hex");
 
-
-const otpmodel=await otpModel.create({
-    email,
-    user:user._id,
-    otpHash,
+// with redis
+await redis.set(`otp:${email}`, otpHash , {
+  EX: 300,
 })
 
+//weithout redis
+// const otpmodel=await otpModel.create({
+//     email,
+//     user:user._id,
+//     otpHash,
+// })
 
-await sendEmail(email,"your OTP verifictaion" ,`your otp code is ${otp}`,emailHtml)
-
-
-// const refreshToken=jwt.sign(
-// {
-//     userid : user._id,
-// },
-// config.JWT_SECRET,
-// {
-//     expiresIn:"7d"
-// } 
-// )
+// await sendEmail(email,"your OTP verifictaion" ,`your otp code is ${otp}`,emailHtml)
 
 
-// const refreshTokenHash=crypto.createHash("sha256").update(refreshToken).digest("hex")
-
-// const session=await sessionModel.create({
-//     user: user._id,
-//     refreshTokenHash,
-//     IP:req.ip,
-//     userAgent:req.headers["user-agent"]
-// }
-// )
-
-// const accessToken=jwt.sign(
-//     {
-//         userid : user._id,
-//         sessionId:session._id
-//     },
-//     config.JWT_SECRET,
-//     {
-//         expiresIn:"15m"
-//     } 
-// )
-
-// res.cookie("refreshToken",refreshToken,
-//     {
-//         httponly:true,
-//         secure:false,
-//         sameSite:"strict",
-//         maxAge:7*24*60*60*1000,
-//     }
-// )
 
 
 res.status(201).json({
@@ -194,7 +188,7 @@ exports.getMe=async(req,res)=>{
     const token =req.headers.authorization?.split(" ")[1];
 
     if(!token){
-        res.status(401).json({
+        return res.status(401).json({
             message:"token not found"
         })
     }
@@ -203,7 +197,7 @@ exports.getMe=async(req,res)=>{
 
     const user=await usermodel.findById(decoded.userid);
 
-    res.status(200).json({
+    return res.status(200).json({
         message:"user fetched successfully",
         user:{
             username:user.username,
@@ -222,22 +216,56 @@ exports.logOut=async(req,res)=>{
         })
     }
 
-    const refreshTokenHash=crypto.createHash("sha256").update(refreshToken).digest("hex")
+    // without redis
+    // const refreshTokenHash=crypto.createHash("sha256").update(refreshToken).digest("hex")
 
-    const session=await sessionModel.findOne({
-        refreshTokenHash,
-        revoke:false
-    })
+    // const session=await sessionModel.findOne({
+    //     refreshTokenHash,
+    //     revoke:false
+    // })
 
-    if(!session){
-         return res.status(401).json({
-            message:"invalid refresh token not found"
+
+    // with redis
+    const decoded=jwt.verify(refreshToken,config.JWT_SECRET);
+
+    const user=await usermodel.findById(decoded.userid);
+
+    if(!user){
+        return res.status(401).json({
+            message:"unauthorized access , user not found"
         })
     }
 
-    session.revoke=true
 
-    await session.save()
+    const session=await redis.get(`session:${user?._id}:${decoded.sId}`)
+
+
+    if(!session){
+         return res.status(401).json({
+            message:"invalid token , session not found"
+        })
+    }
+
+    const sessiondata = JSON.parse(session);
+
+    // Hash received refresh token
+    const refreshTokenHash = crypto
+      .createHash("sha256")
+      .update(refreshToken)
+      .digest("hex");
+
+    // Verify refresh token against stored hash
+    if (sessiondata.refreshTokenHash !== refreshTokenHash) {
+      return res.status(401).json({
+        message: "Invalid refresh token",
+      });
+    }
+
+    await redis.del(`session:${user?._id}:${decoded.sId}`)
+    await redis.sRem(
+    `user_sessions:${user?._id}`,
+    decoded.sId
+    );
 
     res.clearCookie("refreshToken")
 
@@ -259,20 +287,69 @@ exports.logOutAll=async(req,res)=>{
         })
     }
 
-     const refreshTokenHash=crypto.createHash("sha256").update(refreshToken).digest("hex")
+    // without redis
+    //  const refreshTokenHash=crypto.createHash("sha256").update(refreshToken).digest("hex")
 
-    const session=await sessionModel.updateMany({
-        refreshTokenHash,
-        revoke:false
-    }, {
-        revoke:true
-    })
+    // const session=await sessionModel.updateMany({
+    //     refreshTokenHash,
+    //     revoke:false
+    // }, {
+    //     revoke:true
+    // })
 
-    if(!session){
-         return res.status(401).json({
-            message:"invalid refresh token not found"
+    // with redis
+    const decoded=jwt.verify(refreshToken,config.JWT_SECRET);
+
+    const user=await usermodel.findById(decoded.userid);
+
+     if(!user){
+        return res.status(401).json({
+            message:"unauthorized access , user not found"
         })
     }
+
+    const currentSession=await redis.get(`session:${user?._id}:${decoded?.sId}`)
+
+    if(!currentSession){
+        return res.status(401).json({
+            message:"invalid token , session not found"
+        })
+    }
+
+    const sessiondata = JSON.parse(currentSession);
+
+    const refreshTokenHash=crypto.createHash("sha256").update(refreshToken).digest("hex")
+
+
+    if (sessiondata.refreshTokenHash !== refreshTokenHash) {
+      return res.status(401).json({
+        message: "Invalid refresh token",
+      });
+    }
+
+    const sessionIds = await redis.sMembers(
+        `user_sessions:${user?._id}`
+        );
+
+        
+    if(sessionIds.length === 0){
+            return res.status(401).json({
+                message:"invalid , user sessions not found"
+            })
+        }
+
+
+    if (sessionIds.length > 0) {
+      const sessionKeys = sessionIds.map(
+        (sId) => `session:${user?._id}:${sId}`
+      );
+
+      await redis.del(sessionKeys);
+    }
+   
+    
+    await redis.del(`user_sessions:${user?._id}`);
+
 
     res.clearCookie("refreshToken")
 
@@ -286,7 +363,7 @@ exports.refreshToken=async(req,res)=>{
     const refreshToken=req.cookies.refreshToken;
 
     if(!refreshToken){
-        res.status(400).json({
+        return res.status(400).json({
             message:"refreshToken is required"
         })
     }
@@ -296,22 +373,52 @@ exports.refreshToken=async(req,res)=>{
 
     const user=await usermodel.findById(decoded.userid);
 
-    const refreshTokenHash=crypto.createHash("sha256").update(refreshToken).digest("hex")
-
-    const session=await sessionModel.findOne({
-        refreshTokenHash,
-        revoke:false
-    })
-
-    if(!session){
-         return res.status(401).json({
-            message:"invalid refresh token not found"
+    if(!user){
+        return res.status(401).json({
+            message:"unauthorized access , user not found"
         })
     }
+    //without redis
+    // const refreshTokenHash=crypto.createHash("sha256").update(refreshToken).digest("hex")
+
+    // const session=await sessionModel.findOne({
+    //     refreshTokenHash,
+    //     revoke:false
+    // })
+
+    // if(!session){
+    //      return res.status(401).json({
+    //         message:"invalid refresh token not found"
+    //     })
+    // }
+
+    //with Redis
+     
+
+    const currentSession=await redis.get(`session:${user?._id}:${decoded?.sId}`)
+
+    if(!currentSession){
+        return res.status(401).json({
+            message:"invalid token , session not found"
+        })
+    }
+
+    const sessiondata = JSON.parse(currentSession);
+
+    const refreshTokenHash=crypto.createHash("sha256").update(refreshToken).digest("hex")
+
+
+    if (sessiondata.refreshTokenHash !== refreshTokenHash) {
+      return res.status(401).json({
+        message: "Invalid refresh token",
+      });
+    }   
+      
 
     const newAccessToken=jwt.sign(
         {
             userid : user._id,
+            sId: decoded.sId,
         },
         config.JWT_SECRET,
         {
@@ -322,6 +429,7 @@ exports.refreshToken=async(req,res)=>{
     const newRefreshToken=jwt.sign(
         {
             userid : user._id,
+            sId: decoded.sId,
         },
         config.JWT_SECRET,
         {
@@ -329,11 +437,30 @@ exports.refreshToken=async(req,res)=>{
         } 
     )
 
-  const newRefreshTokenHash=crypto.createHash("sha256").update(newRefreshToken).digest("hex")
+    
+    
+    //   session.refreshTokenHash=newRefreshTokenHash
+    
+    //   await session.save()
+    
+    const newRefreshTokenHash = crypto
+     .createHash("sha256")
+     .update(newRefreshToken)
+     .digest("hex");    
 
-  session.refreshTokenHash=newRefreshTokenHash
 
-  await session.save()
+    await redis.set(`session:${user._id}:${decoded.sId}`,  
+        JSON.stringify({
+        user: user._id,
+        refreshTokenHash:newRefreshTokenHash,
+        IP: req.ip,
+        userAgent: req.headers["user-agent"],
+    }),
+    {
+        EX: 7 * 24 * 60 * 60,
+    }
+)
+
     res.cookie("refreshToken",newRefreshToken
         ,{
         httponly:true,
@@ -352,10 +479,14 @@ exports.refreshToken=async(req,res)=>{
 exports.verifyEmail=async(req,res)=>{
     const {otp,email}=req.body
 
-    const otpRecord = await otpModel.findOne({
-    email,
-    });
+    //without redis
+    // const otpRecord = await otpModel.findOne({
+    // email,
+    // });
 
+    //with redis
+    const otpRecord= await redis.get(`otp:${email}`)
+    
     if (!otpRecord) {
     return res.status(400).json({
         message: "OTP expired",
@@ -364,20 +495,36 @@ exports.verifyEmail=async(req,res)=>{
 
     const otpHash=crypto.createHash('sha256').update(otp).digest('hex');
 
-    const userInOtpDoc=await otpModel.findOne({email,otpHash})
-
-    if (!userInOtpDoc){
+    if(otpHash != otpRecord ){
         return res.status(401).json({
             message:"invalid OTP" 
      })
     }
 
+    // const userInOtpDoc=await otpModel.findOne({email,otpHash})
 
-    const updateUserInfo=await usermodel.findByIdAndUpdate(userInOtpDoc.user,
-       { verified:true}
-    )
+    // if (!userInOtpDoc){
+    //     return res.status(401).json({
+    //         message:"invalid OTP" 
+    //  })
+    // }
 
-    const deleteOtpFromOtpModel=await otpModel.deleteMany({user:userInOtpDoc.user})    
+    await redis.del(`otp:${email}`)
+
+    const user = await usermodel.findOne({ email });
+
+        if (!user) {
+        return res.status(404).json({
+            message: "user not found",
+        });
+        }
+
+        user.verified = true;
+        await user.save();
+
+
+
+    // const deleteOtpFromOtpModel=await otpModel.deleteMany({user:userInOtpDoc.user})    
 
 
     res.status(200).json({
@@ -391,7 +538,6 @@ exports.verifyEmail=async(req,res)=>{
 
 }
 
-
 exports.resendOTP=async(req,res)=>{
 
 
@@ -403,7 +549,7 @@ const user=await usermodel.findOne(
 )
 
 if(!user){
-    res.status(404).json({
+   return  res.status(404).json({
         message:"user not found"
     })
 }
@@ -414,14 +560,24 @@ if(user.verified){
     })
 }
 
+//without redis
+// const userHavingOtpModel=await otpModel.findOne(
+//     {email}
+// )
 
-const userHavingOtpModel=await otpModel.findOne(
-    {email}
-)
+// console.log("userHavingOtpModel",userHavingOtpModel)
 
-console.log("userHavingOtpModel",userHavingOtpModel)
+// if(userHavingOtpModel){
+//    return res.status(400).json({
+//     message:"otp already sent to this email"
+//    })     
+// }
 
-if(userHavingOtpModel){
+//with redis
+ const otpRecord= await redis.get(`otp:${email}`)
+
+
+if(otpRecord){
    return res.status(400).json({
     message:"otp already sent to this email"
    })     
@@ -432,18 +588,20 @@ const otp=generateOtp();
 
 const otpHash = crypto.createHash("sha256").update(otp).digest("hex");
 
-const usersotp=await otpModel.create({
-        email,
-        user:user._id,
-        otpHash,
-    })
+// const usersotp=await otpModel.create({
+//         email,
+//         user:user._id,
+//         otpHash,
+//     })
 
-
+await redis.set(`otp:${email}`,otpHash ,{
+  EX: 300,
+})
 
 const emailHtml=generateEmailHtml(otp);
 
 
-await sendEmail(email,"your OTP verifictaion" ,`your otp code is ${otp}`,emailHtml)
+// await sendEmail(email,"your OTP verifictaion" ,`your otp code is ${otp}`,emailHtml)
 
 
 res.status(200).json({
