@@ -8,13 +8,16 @@ const config=require('../config/config')
 // const otpModel = require('../models/otp.model')
 
 const sendEmail = require('../services/email.service')
-const {generateOtp,generateEmailHtml} = require('../utils/utils')
+const {generateOtp,generateEmailHtml ,incrementOtpAttempts,resetOtpAttempts} = require('../utils/utils')
 const {redis}=require("../config/redis/redis")
 
 
 
 exports.login = async(req,res) => {
-    const{email,password}=req.body;
+
+    try{
+
+         const{email,password}=req.body;
 
     const user=await usermodel.findOne({email});
 
@@ -26,7 +29,7 @@ exports.login = async(req,res) => {
 
     if (!user.verified){
         return res.status(401).json({
-            message:"Email not verified "
+            message:"Email not verified ,please verify first "
         })
     }
 
@@ -37,7 +40,7 @@ exports.login = async(req,res) => {
 
     if(!isValidPassword){
          return res.status(401).json({
-            message:"invalid  password"
+            message:"invalid email or password"
         })
     }
 
@@ -66,7 +69,9 @@ const refreshTokenHash=crypto.createHash("sha256").update(refreshToken).digest("
 // )
 
 // with redis
-await redis.set(`session:${user._id}:${sessionId}`,  
+const multi = redis.multi();
+
+multi.set(`session:${user._id}:${sessionId}`,  
     JSON.stringify({
     user: user._id,
     refreshTokenHash,
@@ -78,15 +83,17 @@ await redis.set(`session:${user._id}:${sessionId}`,
   }
 )
 
-await redis.sAdd(
+multi.sAdd(
   `user_sessions:${user._id}`,
   sessionId
 );
 
-await redis.expire(
+multi.expire(
   `user_sessions:${user._id}`,
   7 * 24 * 60 * 60
 );
+
+await multi.exec();
 
 
 const accessToken=jwt.sign(
@@ -103,10 +110,11 @@ const accessToken=jwt.sign(
 
 res.cookie("refreshToken",refreshToken,
     {
-        httponly:true,
-        secure:false,
-        sameSite:"strict",
-        maxAge:7*24*60*60*1000,
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "strict",
+    maxAge: 7 * 24 * 60 * 60 * 1000,
+    path: "/"
     }
 )
 
@@ -120,65 +128,93 @@ res.status(200).json({
 })
 
 
+    } catch (error) {
+        console.error(error);
+
+        return res.status(500).json({
+            message: "Internal server error"
+        });
+    }
+   
+
 
 }
 
 exports.register = async(req,res) => {
-const {username,email,password}=req.body;
-const IsAlreadyRegistered=await usermodel.findOne({
-    $or:[
-        {email},
-        {username}
-    ]
-})
 
-if(IsAlreadyRegistered){
-    return res.status(409).json({
-        message:"username or email must be unique"
-    })
-}
-const hashedPassword=crypto.createHash('sha256').update(password).digest("hex")
+ try{
 
+                const {username,email,password}=req.body;
+        const IsAlreadyRegistered=await usermodel.findOne({
+            $or:[
+                {email},
+                {username}
+            ]
+        })
 
-const user=await usermodel.create({
-    username,
-    email,
-    password:hashedPassword
-})
-
-const otp=generateOtp();
-
-const emailHtml=generateEmailHtml(otp);
+        if(IsAlreadyRegistered){
+            return res.status(409).json({
+                message:"username or email must be unique"
+            })
+        }
+        const hashedPassword=crypto.createHash('sha256').update(password).digest("hex")
 
 
-const otpHash=crypto.createHash('sha256').update(otp).digest("hex");
+        const user=await usermodel.create({
+            username,
+            email,
+            password:hashedPassword
+        })
 
-// with redis
-await redis.set(`otp:${email}`, otpHash , {
-  EX: 300,
-})
+        const otp=generateOtp();
 
-//weithout redis
-// const otpmodel=await otpModel.create({
-//     email,
-//     user:user._id,
-//     otpHash,
-// })
-
-// await sendEmail(email,"your OTP verifictaion" ,`your otp code is ${otp}`,emailHtml)
+        const emailHtml=generateEmailHtml(otp);
 
 
+        const otpHash=crypto.createHash('sha256').update(otp).digest("hex");
+
+        // with redis
+        await redis.set(`otp:${email}`, otpHash , {
+        EX: 300,
+        })
+
+        //weithout redis
+        // const otpmodel=await otpModel.create({
+        //     email,
+        //     user:user._id,
+        //     otpHash,
+        // })
+
+        // await sendEmail(email,"your OTP verifictaion" ,`your otp code is ${otp}`,emailHtml)
 
 
-res.status(201).json({
-    message:"user register successfully",
-    user:{
-        username:user.username,
-        email:user.email,
-        verified:user.verified,
-    },
 
-})
+
+        res.status(201).json({
+            message:"user register successfully",
+            user:{
+                username:user.username,
+                email:user.email,
+                verified:user.verified,
+            },
+
+        })
+
+    }catch (error) {
+
+        if (error.code === 11000) {
+            return res.status(409).json({
+                message: "Username or email already exists",
+            });
+        }
+
+        console.error("Registration error:", error);
+
+        return res.status(500).json({
+            message: "Internal server error"
+        });
+    }
+
 
 
 }
@@ -195,7 +231,25 @@ exports.getMe=async(req,res)=>{
 
     const decoded=jwt.verify(token,config.JWT_SECRET);
 
+    const session = await redis.get(
+    `session:${decoded.userid}:${decoded.sId}`
+    );
+
+    if (!session) {
+        return res.status(401).json({
+            message: "Session expired or revoked"
+        });
+    }
+
     const user=await usermodel.findById(decoded.userid);
+
+    if (!user) {
+    return res.status(404).json({
+        message: "User not found"
+    });
+}
+
+
 
     return res.status(200).json({
         message:"user fetched successfully",
@@ -261,13 +315,20 @@ exports.logOut=async(req,res)=>{
       });
     }
 
-    await redis.del(`session:${user?._id}:${decoded.sId}`)
-    await redis.sRem(
+    const multi = redis.multi();
+     multi.del(`session:${user?._id}:${decoded.sId}`)
+     multi.sRem(
     `user_sessions:${user?._id}`,
     decoded.sId
     );
+    await multi.exec();
 
-    res.clearCookie("refreshToken")
+    res.clearCookie("refreshToken", {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === "production",
+        sameSite: "strict",
+        path: "/"
+    });
 
     res.status(200).json({
         message:"logout successfully"
@@ -332,26 +393,33 @@ exports.logOutAll=async(req,res)=>{
         );
 
         
-    if(sessionIds.length === 0){
-            return res.status(401).json({
-                message:"invalid , user sessions not found"
-            })
-        }
+    // if(sessionIds.length === 0){
+    //         return res.status(401).json({
+    //             message:"invalid , user sessions not found"
+    //         })
+    //     }
 
 
+    const multi = redis.multi();    
     if (sessionIds.length > 0) {
       const sessionKeys = sessionIds.map(
         (sId) => `session:${user?._id}:${sId}`
       );
 
-      await redis.del(sessionKeys);
+      multi.del(sessionKeys);
     }
    
     
-    await redis.del(`user_sessions:${user?._id}`);
+     multi.del(`user_sessions:${user?._id}`);
+     
+     await multi.exec();
 
-
-    res.clearCookie("refreshToken")
+    res.clearCookie("refreshToken", {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === "production",
+        sameSite: "strict",
+        path: "/"
+    });
 
     res.status(200).json({
         message:"logout all successfully"
@@ -471,7 +539,7 @@ exports.refreshToken=async(req,res)=>{
     )
 
     res.status(200).json({
-        message:"Access Token created Successfully",
+        message:"Token generated successfully",
         newAccessToken
     })
 }
@@ -493,12 +561,30 @@ exports.verifyEmail=async(req,res)=>{
     });
     }
 
+
     const otpHash=crypto.createHash('sha256').update(otp).digest('hex');
 
     if(otpHash != otpRecord ){
-        return res.status(401).json({
-            message:"invalid OTP" 
-     })
+         const newAttempts = await incrementOtpAttempts(req.otpAttemptsKey);
+          if (newAttempts === 1) {
+                await redis.expire(req.otpAttemptsKey, 300);
+            }
+
+            if (newAttempts >= MAX_ATTEMPTS) {
+                await redis.del(`otp:${email}`);
+                await resetOtpAttempts(req.otpAttemptsKey);
+
+                return res.status(429).json({
+                    message: "Maximum OTP attempts exceeded. Request a new OTP."
+                });
+            }
+
+            return res.status(401).json({
+                message: "Invalid OTP",
+                remainingAttempts: MAX_ATTEMPTS - newAttempts
+            });
+
+       
     }
 
     // const userInOtpDoc=await otpModel.findOne({email,otpHash})
@@ -509,17 +595,21 @@ exports.verifyEmail=async(req,res)=>{
     //  })
     // }
 
-    await redis.del(`otp:${email}`)
-
+    
     const user = await usermodel.findOne({ email });
-
-        if (!user) {
+    
+    
+    if (!user) {
         return res.status(404).json({
             message: "user not found",
         });
-        }
+    }
+    
+    await redis.del(`otp:${email}`)
+    await redis.del(req.otpAttemptsKey);
 
-        user.verified = true;
+    user.verified = true;
+
         await user.save();
 
 
@@ -530,9 +620,9 @@ exports.verifyEmail=async(req,res)=>{
     res.status(200).json({
         message:"Email Verified Successfully",
         user:{
-            username:userInOtpDoc.username,
-            email:userInOtpDoc.email,
-            verified:userInOtpDoc.verified
+            username:user.username,
+            email:user.email,
+            verified:user.verified
         }
     })
 

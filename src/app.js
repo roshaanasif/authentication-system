@@ -2,7 +2,7 @@ const express =require('express');
 const logger =require('morgan');
 const cookie=require("cookie-parser");
 const authRouter=require('../routes/auth.routes')
-
+``
 const app = express();
 
 app.use((req, res, next) => {
