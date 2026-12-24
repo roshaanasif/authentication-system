@@ -1,4 +1,5 @@
 
+const  redis  = require("../config/redis/redis");
 
 const generateOtp=()=>{
 
@@ -80,9 +81,29 @@ const generateEmailHtml=(otp)=>{
     `;
 }
 
+
+const incrementOtpAttempts = async (key) => {
+
+    const attempts = await redis.incr(key);
+
+    // Set expiration on first attempt
+    if (attempts === 1) {
+        await redis.expire(key, 300);
+    }
+
+    return attempts;
+};
+
+const resetOtpAttempts = async (key) => {
+    await redis.del(key);
+};
+
+
 module.exports = {
     generateOtp,
-    generateEmailHtml
+    generateEmailHtml,
+    incrementOtpAttempts,
+    resetOtpAttempts
 };
 
 
