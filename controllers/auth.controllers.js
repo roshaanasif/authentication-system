@@ -7,11 +7,11 @@ const config=require('../config/config')
 // const sessionModel = require('../models/session.model')
 // const otpModel = require('../models/otp.model')
 
-const sendEmail = require('../services/email.service')
+// const sendEmail = require('../services/email.service')
 const {generateOtp,generateEmailHtml ,incrementOtpAttempts,resetOtpAttempts} = require('../utils/utils')
 const {redis}=require("../config/redis/redis")
 
-
+const emailQueue =require("../Queues/email.Queue")
 
 exports.login = async(req,res) => {
 
@@ -144,7 +144,7 @@ exports.register = async(req,res) => {
 
  try{
 
-                const {username,email,password}=req.body;
+       const {username,email,password}=req.body;
         const IsAlreadyRegistered=await usermodel.findOne({
             $or:[
                 {email},
@@ -167,14 +167,19 @@ exports.register = async(req,res) => {
         })
 
         const otp=generateOtp();
+        const generationId = crypto.randomUUID();
 
-        const emailHtml=generateEmailHtml(otp);
+        // const emailHtml=generateEmailHtml(otp);
 
 
         const otpHash=crypto.createHash('sha256').update(otp).digest("hex");
 
         // with redis
-        await redis.set(`otp:${email}`, otpHash , {
+        await redis.set(`otp:${email}`, 
+            JSON.stringify({
+            otpHash,
+            generationId,
+        }) , {
         EX: 300,
         })
 
@@ -187,6 +192,49 @@ exports.register = async(req,res) => {
 
         // await sendEmail(email,"your OTP verifictaion" ,`your otp code is ${otp}`,emailHtml)
 
+
+    
+    try{
+
+    await emailQueue.add(
+      "send-otp",
+      {
+        email,
+        otp,
+         generationId
+      },
+      {
+        attempts: 3,
+    
+        backoff: {
+          type: "exponential",
+          delay: 1000,
+        },
+    
+        removeOnComplete: true,
+    
+        removeOnFail: {
+          age: 3600,
+          count: 1000,
+        },
+      }
+    );
+    
+}catch(error){
+    console.log("error in adding job to email queue",error)
+
+   const currentOtp = await redis.get(`otp:${email}`);
+
+    if (currentOtp) {
+        const parsedOtp = JSON.parse(currentOtp);
+
+        if (parsedOtp.generationId === generationId) {
+        await redis.del(`otp:${email}`);
+        }
+    }
+
+    throw error;
+}
 
 
 
@@ -561,11 +609,14 @@ exports.verifyEmail=async(req,res)=>{
     });
     }
 
+    const parsedOtp = JSON.parse(otpRecord);
+
 
     const otpHash=crypto.createHash('sha256').update(otp).digest('hex');
 
-    if(otpHash != otpRecord ){
+    if(otpHash !== parsedOtp.otpHash ){
          const newAttempts = await incrementOtpAttempts(req.otpAttemptsKey);
+         const MAX_ATTEMPTS=5;
           if (newAttempts === 1) {
                 await redis.expire(req.otpAttemptsKey, 300);
             }
@@ -616,6 +667,35 @@ exports.verifyEmail=async(req,res)=>{
 
     // const deleteOtpFromOtpModel=await otpModel.deleteMany({user:userInOtpDoc.user})    
 
+        try{
+
+    await emailQueue.add(
+      "welcome-Email",
+      {
+        email,
+        username:user.username
+      },
+      {
+        attempts: 3,
+    
+        backoff: {
+          type: "exponential",
+          delay: 1000,
+        },
+    
+        removeOnComplete: true,
+    
+        removeOnFail: {
+          age: 3600,
+          count: 1000,
+        },
+      }
+    );
+    
+}catch(error){
+    console.log("error in adding welcome email job to email queue",error)
+
+}
 
     res.status(200).json({
         message:"Email Verified Successfully",
@@ -675,6 +755,7 @@ if(otpRecord){
 
 
 const otp=generateOtp();
+const generationId = crypto.randomUUID();
 
 const otpHash = crypto.createHash("sha256").update(otp).digest("hex");
 
@@ -684,14 +765,60 @@ const otpHash = crypto.createHash("sha256").update(otp).digest("hex");
 //         otpHash,
 //     })
 
-await redis.set(`otp:${email}`,otpHash ,{
+await redis.set(`otp:${email}` ,
+  JSON.stringify({
+    otpHash,
+    generationId,
+  }) ,{
   EX: 300,
 })
 
-const emailHtml=generateEmailHtml(otp);
+// const emailHtml=generateEmailHtml(otp);
 
 
 // await sendEmail(email,"your OTP verifictaion" ,`your otp code is ${otp}`,emailHtml)
+
+try{
+
+    await emailQueue.add(
+      "send-otp",
+      {
+        email,
+        otp,
+        generationId
+      },
+      {
+        attempts: 3,
+    
+        backoff: {
+          type: "exponential",
+          delay: 1000,
+        },
+    
+        removeOnComplete: true,
+    
+        removeOnFail: {
+          age: 3600,
+          count: 1000,
+        },
+      }
+    );
+
+}catch(error){
+    console.log("error in adding job to email queue",error)
+
+    const currentOtp = await redis.get(`otp:${email}`);
+
+  if (currentOtp) {
+    const parsedOtp = JSON.parse(currentOtp);
+
+    if (parsedOtp.generationId === generationId) {
+      await redis.del(`otp:${email}`);
+    }
+  }
+
+  throw error;
+}
 
 
 res.status(200).json({

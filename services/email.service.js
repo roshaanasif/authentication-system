@@ -35,8 +35,11 @@ const sendEmail=async(to,subject,text,html)=>{
         });
         console.log("Email sent successfully", info.messageId);
         console.log("preview url", nodemailer.getTestMessageUrl(info));
-    } catch (error) {
-        console.error("Error sending email", error);
+     } catch (error) {
+    console.error("Email sending failed:", error.message);
+
+        // Pass the error back to BullMQ
+        throw error;
     }
 }
 

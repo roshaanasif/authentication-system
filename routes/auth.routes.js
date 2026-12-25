@@ -4,8 +4,7 @@ const express = require("express");
 const authRouter=express.Router();
 const authControllers=require('../controllers/auth.controllers')
 const rateLimitter =require("../middleware/otpRateLimiter")
-const validate =require("../middleware/validate.middleware")
-
+const { validate } = require("../middleware/validate.middleware");
 const {
     registerSchema,
     loginSchema,
