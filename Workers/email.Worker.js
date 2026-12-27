@@ -1,7 +1,7 @@
 
 const { Worker } = require("bullmq");
 
-const { bullRedis, redis } = require("../config/redis/redis");
+const { bullWorkerRedis, redis } = require("../config/redis/redis");
 
 const {
   generateEmailHtml,
@@ -31,7 +31,7 @@ const emailWorker = new Worker(
         return { skipped: true, reason: "Old OTP" };
       }
 
-      const ttl = await redis.pTTL(`otp:${email}`);
+      const ttl = await redis.pttl(`otp:${email}`);
 
       if (ttl <= 0) {
         return { skipped: true, reason: "OTP expired" };
@@ -64,7 +64,7 @@ const emailWorker = new Worker(
   },
 
   {
-    connection: bullRedis,
+    connection: bullWorkerRedis,
     concurrency: 5,
   }
 );

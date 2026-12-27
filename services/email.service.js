@@ -26,7 +26,7 @@ transporter.verify((error,success)=>{
 
 const sendEmail=async(to,subject,text,html)=>{
     try{
-        const info=transporter.sendMail({
+        const info=await transporter.sendMail({
             from:`roshaan <${config.GOOGLE_USER}>`,
             to,
             subject,

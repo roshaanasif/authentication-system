@@ -83,7 +83,7 @@ multi.set(`session:${user._id}:${sessionId}`,
   }
 )
 
-multi.sAdd(
+multi.sadd(
   `user_sessions:${user._id}`,
   sessionId
 );
@@ -117,6 +117,8 @@ res.cookie("refreshToken",refreshToken,
     path: "/"
     }
 )
+
+
 
 res.status(200).json({
     message:"user login successfully",
@@ -179,9 +181,8 @@ exports.register = async(req,res) => {
             JSON.stringify({
             otpHash,
             generationId,
-        }) , {
-        EX: 300,
-        })
+        }) , "EX",
+  300)
 
         //weithout redis
         // const otpmodel=await otpModel.create({
@@ -571,10 +572,12 @@ exports.refreshToken=async(req,res)=>{
         refreshTokenHash:newRefreshTokenHash,
         IP: req.ip,
         userAgent: req.headers["user-agent"],
-    }),
-    {
-        EX: 7 * 24 * 60 * 60,
-    }
+    })
+    , "EX",
+  7 * 24 * 60 * 60
+    // {
+    //     EX: 7 * 24 * 60 * 60,
+    // }
 )
 
     res.cookie("refreshToken",newRefreshToken
@@ -769,9 +772,8 @@ await redis.set(`otp:${email}` ,
   JSON.stringify({
     otpHash,
     generationId,
-  }) ,{
-  EX: 300,
-})
+  }) , "EX",
+  300)
 
 // const emailHtml=generateEmailHtml(otp);
 

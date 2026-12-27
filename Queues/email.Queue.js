@@ -1,10 +1,10 @@
 
 const { Queue } = require("bullmq");
 
-const { bullRedis } = require("../config/redis/redis");
+const { bullQueueRedis } = require("../config/redis/redis");
 
 const emailQueue = new Queue("email-queue", {
-  connection: bullRedis,
+  connection: bullQueueRedis,
 });
 
 module.exports = emailQueue;

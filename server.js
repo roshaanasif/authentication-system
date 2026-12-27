@@ -1,12 +1,21 @@
-const app =require('./src/app')
-const connect=require("./config/db")
-const config=require('./config/config')
-const {connectRedis}=require("./config/redis/redis")
+const {app} = require("./src/app");
+const connect = require("./config/db");
+const config = require("./config/config");
+const { connectRedis } = require("./config/redis/redis");
 
-connect();
+const startServer = async () => {
+  try {
+    await connect();
 
-connectRedis().then(() => {
-  app.listen(config.PORT,()=>{
-    console.log(`server running on port ${config.PORT}`);
-  });
-});
+    await connectRedis();
+
+    app.listen(config.PORT, () => {
+      console.log(`Server running on port ${config.PORT}`);
+    });
+  } catch (error) {
+    console.error("Server startup failed:", error.message);
+    process.exit(1);
+  }
+};
+
+startServer();

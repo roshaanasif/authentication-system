@@ -1,67 +1,98 @@
-
 const Redis = require("ioredis");
 
-// Normal application Redis connection
+// Application Redis
 const redis = new Redis(process.env.REDIS_URL, {
   maxRetriesPerRequest: 3,
+  lazyConnect: true,
+
   retryStrategy(times) {
     return Math.min(times * 100, 2000);
   },
 });
 
-// BullMQ Redis connection
-const bullRedis = new Redis(process.env.REDIS_URL, {
+// BullMQ Redis
+const bullQueueRedis = new Redis(process.env.REDIS_URL, {
   maxRetriesPerRequest: null,
+  lazyConnect: true,
+
   retryStrategy(times) {
     return Math.min(times * 100, 2000);
   },
 });
 
+const bullWorkerRedis = new Redis(process.env.REDIS_URL, {
+  maxRetriesPerRequest: null,
+  lazyConnect: true,
+
+  retryStrategy(times) {
+    return Math.min(times * 100, 2000);
+  },
+});
+
+// Application Redis events
 redis.on("connect", () => {
   console.log("Application Redis connected");
+});
+
+redis.on("ready", () => {
+  console.log("Application Redis ready");
 });
 
 redis.on("error", (err) => {
   console.error("Application Redis error:", err.message);
 });
 
-bullRedis.on("error", (err) => {
-  console.error("BullMQ Redis error:", err.message);
+// BullMQ Redis events
+bullQueueRedis.on("connect", () => {
+  console.log("BullMQ Queue Redis connected");
 });
 
-// const connectRedis = async () => {
-//   try {
-//     await Promise.all([
-//       redis.connect(),
-//       bullRedis.connect(),
-//     ]);
+bullQueueRedis.on("ready", () => {
+  console.log("BullMQ Queue Redis ready");
+});
 
-//     console.log("Redis connections successful");
-//   } catch (error) {
-//     console.error("Redis connection failed:", error.message);
-//     throw error;
-//   }
-// };
+bullQueueRedis.on("error", (err) => {
+  console.error("BullMQ Queue Redis error:", err.message);
+});
 
+bullWorkerRedis.on("connect", () => {
+  console.log("BullMQ Worker Redis connected");
+});
+
+bullWorkerRedis.on("ready", () => {
+  console.log("BullMQ Worker Redis ready");
+});
+
+bullWorkerRedis.on("error", (err) => {
+  console.error("BullMQ Worker Redis error:", err.message);
+});
+
+// Connect application Redis only
 const connectRedis = async () => {
-  await Promise.all([
-    new Promise((resolve, reject) => {
-      if (redis.status === "ready") return resolve();
+  try {
+    if (redis.status === "wait") {
+      await redis.connect();
+    } else if (redis.status !== "ready") {
+      await new Promise((resolve, reject) => {
+        redis.once("ready", resolve);
+        redis.once("end", () => reject(
+          new Error("Application Redis connection ended")
+        ));
+      });
+    }
 
-      redis.once("ready", resolve);
-      redis.once("error", reject);
-    }),
-    new Promise((resolve, reject) => {
-      if (bullRedis.status === "ready") return resolve();
+    await redis.ping();
 
-      bullRedis.once("ready", resolve);
-      bullRedis.once("error", reject);
-    }),
-  ]);
+    console.log("Application Redis is ready");
+  } catch (error) {
+    console.error("Redis connection failed:", error.message);
+    throw error;
+  }
 };
 
 module.exports = {
   redis,
-  bullRedis,
+  bullQueueRedis,
+  bullWorkerRedis,
   connectRedis,
 };

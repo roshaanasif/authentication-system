@@ -21,4 +21,4 @@ app.use(cookie());
 app.use("/api/auth",authRouter);
 
 
-module.exports = app;
+module.exports = {app};
